@@ -1,0 +1,980 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedAuth() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedAuth() && request.auth.token.email == 'ankurkush2008@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() ||
+        (isVerifiedAuth() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function userDocExists(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function getUserData(uid) {
+      return get(/databases/$(database)/documents/users/$(uid)).data;
+    }
+
+    function isActiveUser() {
+      return isVerifiedAuth() && userDocExists(request.auth.uid) && getUserData(request.auth.uid).isActive == true;
+    }
+
+    function hasRole(roleName) {
+      return isActiveUser() && getUserData(request.auth.uid).role == roleName;
+    }
+
+    function isVerifiedNgo() {
+      return hasRole('ngo') && getUserData(request.auth.uid).ngoVerificationStatus == 'approved';
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalBoundedString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isValidBoundedStringList(arr, maxItems) {
+      return arr is list && arr.size() <= maxItems && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= 200));
+    }
+
+    // =========================================================================
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // =========================================================================
+
+    function isValidUser(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'phone', 'city',
+          'address', 'isActive', 'businessName', 'businessType', 'organizationName',
+          'ngoVerificationStatus', 'volunteerAvailable', 'vehicleType', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'photoURL', 'role', 'phone', 'city',
+          'address', 'isActive', 'businessName', 'businessType', 'organizationName',
+          'ngoVerificationStatus', 'volunteerAvailable', 'vehicleType', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isBoundedString(data.email, 3, 200) &&
+        isBoundedString(data.displayName, 1, 120) &&
+        isBoundedString(data.photoURL, 0, 500) &&
+        data.role in ['donor', 'ngo', 'volunteer', 'admin'] &&
+        isBoundedString(data.phone, 0, 30) &&
+        isBoundedString(data.city, 1, 80) &&
+        isBoundedString(data.address, 0, 250) &&
+        data.isActive is bool &&
+        isBoundedString(data.businessName, 0, 120) &&
+        isBoundedString(data.businessType, 0, 60) &&
+        isBoundedString(data.organizationName, 0, 140) &&
+        data.ngoVerificationStatus in ['unverified', 'pending', 'approved', 'rejected'] &&
+        data.volunteerAvailable is bool &&
+        isBoundedString(data.vehicleType, 0, 60) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'role', 'city', 'organizationOrBusiness',
+          'ngoVerificationStatus', 'volunteerAvailable', 'vehicleType', 'isActive', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'role', 'city', 'organizationOrBusiness',
+          'ngoVerificationStatus', 'volunteerAvailable', 'vehicleType', 'isActive', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) &&
+        isBoundedString(data.displayName, 1, 120) &&
+        data.role in ['donor', 'ngo', 'volunteer', 'admin'] &&
+        isBoundedString(data.city, 1, 80) &&
+        isBoundedString(data.organizationOrBusiness, 0, 140) &&
+        data.ngoVerificationStatus in ['unverified', 'pending', 'approved', 'rejected'] &&
+        data.volunteerAvailable is bool &&
+        isBoundedString(data.vehicleType, 0, 60) &&
+        data.isActive is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isBoundedString(data.email, 3, 200) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidDonation(data) {
+      return data.keys().hasAll([
+          'donationCode', 'donorId', 'donorName', 'title', 'description', 'category',
+          'quantity', 'unit', 'estimatedMeals', 'dietaryType', 'allergens',
+          'storageInstructions', 'preparedAt', 'expiresAt', 'pickupAddress', 'city',
+          'status', 'claimedByNgoId', 'claimedByNgoName', 'activeRequestId',
+          'assignedVolunteerId', 'assignedVolunteerName', 'activeAssignmentId',
+          'safetyAcknowledged', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'donationCode', 'donorId', 'donorName', 'title', 'description', 'category',
+          'quantity', 'unit', 'estimatedMeals', 'dietaryType', 'allergens',
+          'storageInstructions', 'preparedAt', 'expiresAt', 'pickupAddress', 'city',
+          'status', 'claimedByNgoId', 'claimedByNgoName', 'activeRequestId',
+          'assignedVolunteerId', 'assignedVolunteerName', 'activeAssignmentId',
+          'safetyAcknowledged', 'createdAt', 'updatedAt'
+        ]) &&
+        data.donationCode is string &&
+        data.donationCode.size() >= 8 &&
+        data.donationCode.size() <= 32 &&
+        data.donationCode.matches('^FB-[0-9]{4}-[A-Z0-9]{4,8}$') &&
+        isValidId(data.donorId) &&
+        isBoundedString(data.donorName, 1, 120) &&
+        isBoundedString(data.title, 3, 140) &&
+        isBoundedString(data.description, 0, 1000) &&
+        data.category in ['Cooked Meals', 'Bakery & Bread', 'Fresh Produce', 'Packaged Goods', 'Dairy & Beverages', 'Catering Surplus'] &&
+        data.quantity is number && data.quantity > 0 && data.quantity <= 10000 &&
+        data.unit in ['meals', 'kg', 'trays', 'boxes', 'liters'] &&
+        data.estimatedMeals is number && data.estimatedMeals >= 1 && data.estimatedMeals <= 50000 &&
+        data.dietaryType in ['Vegetarian', 'Vegan', 'Non-Vegetarian', 'Mixed'] &&
+        isValidBoundedStringList(data.allergens, 10) &&
+        isBoundedString(data.storageInstructions, 2, 300) &&
+        data.preparedAt is timestamp &&
+        data.expiresAt is timestamp &&
+        isBoundedString(data.pickupAddress, 4, 250) &&
+        isBoundedString(data.city, 2, 80) &&
+        data.status in ['Available', 'Requested', 'Approved', 'Assigned', 'Picked Up', 'Delivered', 'Completed', 'Expired', 'Cancelled'] &&
+        (data.claimedByNgoId == null || isValidId(data.claimedByNgoId)) &&
+        isOptionalBoundedString(data.claimedByNgoName, 140) &&
+        (data.activeRequestId == null || isValidId(data.activeRequestId)) &&
+        (data.assignedVolunteerId == null || isValidId(data.assignedVolunteerId)) &&
+        isOptionalBoundedString(data.assignedVolunteerName, 120) &&
+        (data.activeAssignmentId == null || isValidId(data.activeAssignmentId)) &&
+        data.safetyAcknowledged == true &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDonationRequest(data) {
+      return data.keys().hasAll([
+          'donationId', 'donationCode', 'donationTitle', 'donorId', 'donorName',
+          'ngoId', 'ngoName', 'dropoffAddress', 'pickupNote', 'status', 'decisionNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'donationId', 'donationCode', 'donationTitle', 'donorId', 'donorName',
+          'ngoId', 'ngoName', 'dropoffAddress', 'pickupNote', 'status', 'decisionNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.donationId) &&
+        isBoundedString(data.donationCode, 8, 32) &&
+        isBoundedString(data.donationTitle, 1, 140) &&
+        isValidId(data.donorId) &&
+        isBoundedString(data.donorName, 1, 120) &&
+        isValidId(data.ngoId) &&
+        isBoundedString(data.ngoName, 1, 140) &&
+        isBoundedString(data.dropoffAddress, 4, 250) &&
+        isBoundedString(data.pickupNote, 0, 400) &&
+        data.status in ['Pending', 'Approved', 'Rejected', 'Cancelled', 'Completed'] &&
+        isBoundedString(data.decisionNote, 0, 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidVolunteerAssignment(data) {
+      return data.keys().hasAll([
+          'donationId', 'donationCode', 'donationTitle', 'requestId', 'donorId',
+          'donorName', 'ngoId', 'ngoName', 'volunteerId', 'volunteerName',
+          'pickupAddress', 'dropoffAddress', 'city', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'donationId', 'donationCode', 'donationTitle', 'requestId', 'donorId',
+          'donorName', 'ngoId', 'ngoName', 'volunteerId', 'volunteerName',
+          'pickupAddress', 'dropoffAddress', 'city', 'status', 'notes',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.donationId) &&
+        isBoundedString(data.donationCode, 8, 32) &&
+        isBoundedString(data.donationTitle, 1, 140) &&
+        isValidId(data.requestId) &&
+        isValidId(data.donorId) &&
+        isBoundedString(data.donorName, 1, 120) &&
+        isValidId(data.ngoId) &&
+        isBoundedString(data.ngoName, 1, 140) &&
+        isValidId(data.volunteerId) &&
+        isBoundedString(data.volunteerName, 1, 120) &&
+        isBoundedString(data.pickupAddress, 4, 250) &&
+        isBoundedString(data.dropoffAddress, 4, 250) &&
+        isBoundedString(data.city, 2, 80) &&
+        data.status in ['Assigned', 'Picked Up', 'Delivered', 'Cancelled'] &&
+        isBoundedString(data.notes, 0, 400) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNGOVerification(data) {
+      return data.keys().hasAll([
+          'ngoId', 'organizationName', 'registrationNumber', 'address', 'city',
+          'contactPerson', 'documentName', 'documentType', 'documentSizeBytes',
+          'documentRefUrl', 'status', 'reviewNote', 'reviewedBy', 'history',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ngoId', 'organizationName', 'registrationNumber', 'address', 'city',
+          'contactPerson', 'documentName', 'documentType', 'documentSizeBytes',
+          'documentRefUrl', 'status', 'reviewNote', 'reviewedBy', 'history',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ngoId) &&
+        isBoundedString(data.organizationName, 2, 140) &&
+        isBoundedString(data.registrationNumber, 3, 80) &&
+        isBoundedString(data.address, 4, 250) &&
+        isBoundedString(data.city, 2, 80) &&
+        isBoundedString(data.contactPerson, 2, 120) &&
+        isBoundedString(data.documentName, 1, 160) &&
+        isBoundedString(data.documentType, 1, 80) &&
+        data.documentSizeBytes is number && data.documentSizeBytes >= 0 && data.documentSizeBytes <= 25000000 &&
+        isBoundedString(data.documentRefUrl, 0, 400) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isBoundedString(data.reviewNote, 0, 500) &&
+        (data.reviewedBy == null || isValidId(data.reviewedBy)) &&
+        isValidBoundedStringList(data.history, 20) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'recipientId', 'senderId', 'title', 'message', 'type', 'relatedId', 'isRead', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'recipientId', 'senderId', 'title', 'message', 'type', 'relatedId', 'isRead', 'createdAt'
+        ]) &&
+        isValidId(data.recipientId) &&
+        isValidId(data.senderId) &&
+        isBoundedString(data.title, 1, 140) &&
+        isBoundedString(data.message, 1, 400) &&
+        data.type in ['donation', 'request', 'assignment', 'verification', 'report', 'system'] &&
+        isBoundedString(data.relatedId, 0, 128) &&
+        data.isRead is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll([
+          'donationId', 'donationCode', 'reviewerId', 'reviewerName', 'reviewerRole',
+          'targetUserId', 'targetUserName', 'rating', 'comment', 'isFlagged',
+          'moderationNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'donationId', 'donationCode', 'reviewerId', 'reviewerName', 'reviewerRole',
+          'targetUserId', 'targetUserName', 'rating', 'comment', 'isFlagged',
+          'moderationNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.donationId) &&
+        isBoundedString(data.donationCode, 8, 32) &&
+        isValidId(data.reviewerId) &&
+        isBoundedString(data.reviewerName, 1, 120) &&
+        data.reviewerRole in ['donor', 'ngo', 'volunteer', 'admin'] &&
+        isValidId(data.targetUserId) &&
+        isBoundedString(data.targetUserName, 1, 120) &&
+        data.rating is number && data.rating >= 1 && data.rating <= 5 &&
+        isBoundedString(data.comment, 0, 600) &&
+        data.isFlagged is bool &&
+        isBoundedString(data.moderationNote, 0, 300) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll([
+          'reporterId', 'reporterName', 'targetType', 'targetId', 'targetLabel',
+          'reason', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'reporterId', 'reporterName', 'targetType', 'targetId', 'targetLabel',
+          'reason', 'details', 'status', 'adminNote', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.reporterId) &&
+        isBoundedString(data.reporterName, 1, 120) &&
+        data.targetType in ['donation', 'user', 'delivery'] &&
+        isBoundedString(data.targetId, 1, 128) &&
+        isBoundedString(data.targetLabel, 1, 160) &&
+        data.reason in ['Food Safety Concern', 'No-Show Pickup', 'Misleading Listing', 'Inappropriate Conduct', 'Other'] &&
+        isBoundedString(data.details, 5, 1000) &&
+        data.status in ['open', 'investigating', 'resolved', 'dismissed'] &&
+        isBoundedString(data.adminNote, 0, 500) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. /users/{userId} — Private PII Profile (Owner & Admin Only)
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().uid == request.auth.uid &&
+            incoming().email == request.auth.token.email &&
+            incoming().isActive == true &&
+            incoming().ngoVerificationStatus == 'unverified' &&
+            (
+              incoming().role in ['donor', 'ngo', 'volunteer'] ||
+              (incoming().role == 'admin' && isBootstrappedAdmin())
+            )
+          ) ||
+          (isAdmin() && incoming().uid == userId)
+        );
+
+      allow update: if isVerifiedAuth() &&
+        isValidId(userId) &&
+        isValidUser(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Tier 1: Admin Governance
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isActive', 'ngoVerificationStatus', 'role', 'displayName',
+              'phone', 'city', 'address', 'businessName', 'businessType',
+              'organizationName', 'volunteerAvailable', 'vehicleType', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2: Owner Profile Update (No RBAC/Status Escalation)
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'photoURL', 'phone', 'city', 'address',
+              'businessName', 'businessType', 'organizationName',
+              'volunteerAvailable', 'vehicleType', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2b: NGO Atomic Submission of Verification Dossier -> pending
+          (
+            isOwner(userId) &&
+            existing().role == 'ngo' &&
+            existing().ngoVerificationStatus in ['unverified', 'rejected'] &&
+            incoming().ngoVerificationStatus == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ngoVerificationStatus', 'organizationName', 'city', 'address', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/ngoVerifications/$(userId))
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 2. /publicProfiles/{userId} — Non-PII Operational Directory
+    // =========================================================================
+    match /publicProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.uid == request.auth.uid ||
+        (resource.data.role == 'volunteer' && resource.data.volunteerAvailable == true && resource.data.isActive == true) ||
+        (resource.data.role == 'ngo' && resource.data.ngoVerificationStatus == 'approved')
+      );
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(userId) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().uid == request.auth.uid &&
+            incoming().isActive == true &&
+            incoming().ngoVerificationStatus == 'unverified' &&
+            (incoming().role in ['donor', 'ngo', 'volunteer'] || (incoming().role == 'admin' && isBootstrappedAdmin()))
+          ) ||
+          (isAdmin() && incoming().uid == userId)
+        );
+
+      allow update: if isVerifiedAuth() &&
+        isValidId(userId) &&
+        isValidPublicProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'city', 'organizationOrBusiness', 'volunteerAvailable', 'vehicleType', 'updatedAt'
+            ])
+          ) ||
+          (
+            isOwner(userId) &&
+            existing().role == 'ngo' &&
+            existing().ngoVerificationStatus in ['unverified', 'rejected'] &&
+            incoming().ngoVerificationStatus == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ngoVerificationStatus', 'organizationOrBusiness', 'city', 'updatedAt']) &&
+            existsAfter(/databases/$(database)/documents/ngoVerifications/$(userId))
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // =========================================================================
+    // 3. /admins/{userId} — Admin Allowlist Registry
+    // =========================================================================
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId) && isValidAdminRecord(incoming()) && incoming().uid == userId && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isBootstrappedAdmin() && isValidId(userId);
+    }
+
+    // =========================================================================
+    // 4. /donations/{donationId} — Surplus Food Listings & Lifecycle
+    // =========================================================================
+    match /donations/{donationId} {
+      allow get: if isValidId(donationId) && (
+        resource.data.status in ['Available', 'Approved', 'Completed'] ||
+        isAdmin() ||
+        (isSignedIn() && (
+          resource.data.donorId == request.auth.uid ||
+          resource.data.claimedByNgoId == request.auth.uid ||
+          resource.data.assignedVolunteerId == request.auth.uid
+        ))
+      );
+
+      allow list: if resource.data.status in ['Available', 'Approved', 'Completed'] ||
+        isAdmin() ||
+        (isSignedIn() && (
+          resource.data.donorId == request.auth.uid ||
+          resource.data.claimedByNgoId == request.auth.uid ||
+          resource.data.assignedVolunteerId == request.auth.uid
+        ));
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(donationId) &&
+        isValidDonation(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            (hasRole('donor') || isAdmin()) &&
+            incoming().donorId == request.auth.uid &&
+            incoming().status == 'Available' &&
+            incoming().claimedByNgoId == null &&
+            incoming().claimedByNgoName == null &&
+            incoming().activeRequestId == null &&
+            incoming().assignedVolunteerId == null &&
+            incoming().assignedVolunteerName == null &&
+            incoming().activeAssignmentId == null
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isVerifiedAuth() &&
+        isValidId(donationId) &&
+        isValidDonation(incoming()) &&
+        incoming().donorId == existing().donorId &&
+        incoming().donationCode == existing().donationCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (!(existing().status in ['Completed', 'Cancelled', 'Expired']) || isAdmin()) &&
+        (
+          // Action 0: Admin Governance Override
+          isAdmin() ||
+
+          // Action 1: Donor Edit Available Donation Details
+          (
+            existing().donorId == request.auth.uid &&
+            existing().status == 'Available' &&
+            incoming().status == 'Available' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'category', 'quantity', 'unit', 'estimatedMeals',
+              'dietaryType', 'allergens', 'storageInstructions', 'expiresAt',
+              'pickupAddress', 'city', 'updatedAt'
+            ])
+          ) ||
+
+          // Action 2: Donor Cancel Donation (while Available or Requested)
+          (
+            existing().donorId == request.auth.uid &&
+            existing().status in ['Available', 'Requested'] &&
+            incoming().status == 'Cancelled' &&
+            incoming().claimedByNgoId == null &&
+            incoming().claimedByNgoName == null &&
+            incoming().activeRequestId == null &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'claimedByNgoId', 'claimedByNgoName', 'activeRequestId', 'updatedAt'
+            ])
+          ) ||
+
+          // Action 3: Auto-Mark Expired (when past safe collection deadline)
+          (
+            existing().status == 'Available' &&
+            existing().expiresAt < request.time &&
+            incoming().status == 'Expired' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+
+          // Action 4: Verified NGO Atomic Claim Reservation (Relational getAfter Binding)
+          (
+            isVerifiedNgo() &&
+            existing().status == 'Available' &&
+            existing().expiresAt > request.time &&
+            incoming().status == 'Requested' &&
+            incoming().claimedByNgoId == request.auth.uid &&
+            incoming().activeRequestId is string &&
+            existsAfter(/databases/$(database)/documents/donationRequests/$(incoming().activeRequestId)) &&
+            getAfter(/databases/$(database)/documents/donationRequests/$(incoming().activeRequestId)).data.donationId == donationId &&
+            getAfter(/databases/$(database)/documents/donationRequests/$(incoming().activeRequestId)).data.ngoId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'claimedByNgoId', 'claimedByNgoName', 'activeRequestId', 'updatedAt'
+            ])
+          ) ||
+
+          // Action 5: NGO Cancel Own Pending Claim
+          (
+            existing().claimedByNgoId == request.auth.uid &&
+            existing().status == 'Requested' &&
+            incoming().status == 'Available' &&
+            incoming().claimedByNgoId == null &&
+            incoming().claimedByNgoName == null &&
+            incoming().activeRequestId == null &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'claimedByNgoId', 'claimedByNgoName', 'activeRequestId', 'updatedAt'
+            ])
+          ) ||
+
+          // Action 6: Donor Approve NGO Claim
+          (
+            existing().donorId == request.auth.uid &&
+            existing().status == 'Requested' &&
+            incoming().status == 'Approved' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+
+          // Action 7: Donor Reject NGO Claim (returns donation to Available)
+          (
+            existing().donorId == request.auth.uid &&
+            existing().status == 'Requested' &&
+            incoming().status == 'Available' &&
+            incoming().claimedByNgoId == null &&
+            incoming().claimedByNgoName == null &&
+            incoming().activeRequestId == null &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'claimedByNgoId', 'claimedByNgoName', 'activeRequestId', 'updatedAt'
+            ])
+          ) ||
+
+          // Action 8: Volunteer Atomic Task Acceptance (Relational getAfter Binding)
+          (
+            hasRole('volunteer') &&
+            existing().status == 'Approved' &&
+            existing().assignedVolunteerId == null &&
+            incoming().status == 'Assigned' &&
+            incoming().assignedVolunteerId == request.auth.uid &&
+            incoming().activeAssignmentId is string &&
+            existsAfter(/databases/$(database)/documents/volunteerAssignments/$(incoming().activeAssignmentId)) &&
+            getAfter(/databases/$(database)/documents/volunteerAssignments/$(incoming().activeAssignmentId)).data.donationId == donationId &&
+            getAfter(/databases/$(database)/documents/volunteerAssignments/$(incoming().activeAssignmentId)).data.volunteerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assignedVolunteerId', 'assignedVolunteerName', 'activeAssignmentId', 'updatedAt'
+            ])
+          ) ||
+
+          // Action 9: Donor or Claiming NGO Assign Available Volunteer (Relational getAfter Binding)
+          (
+            (existing().donorId == request.auth.uid || existing().claimedByNgoId == request.auth.uid) &&
+            existing().status == 'Approved' &&
+            existing().assignedVolunteerId == null &&
+            incoming().status == 'Assigned' &&
+            incoming().assignedVolunteerId is string &&
+            incoming().activeAssignmentId is string &&
+            existsAfter(/databases/$(database)/documents/volunteerAssignments/$(incoming().activeAssignmentId)) &&
+            getAfter(/databases/$(database)/documents/volunteerAssignments/$(incoming().activeAssignmentId)).data.donationId == donationId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'assignedVolunteerId', 'assignedVolunteerName', 'activeAssignmentId', 'updatedAt'
+            ])
+          ) ||
+
+          // Action 10: Volunteer Progress Pickup & Delivery
+          (
+            existing().assignedVolunteerId == request.auth.uid &&
+            (
+              (existing().status == 'Assigned' && incoming().status == 'Picked Up') ||
+              (existing().status == 'Picked Up' && incoming().status == 'Delivered')
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+
+          // Action 11: NGO Confirm Receipt (Delivered -> Completed)
+          (
+            existing().claimedByNgoId == request.auth.uid &&
+            existing().status == 'Delivered' &&
+            incoming().status == 'Completed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(donationId);
+    }
+
+    // =========================================================================
+    // 5. /donationRequests/{requestId} — Atomic NGO Claim Requests
+    // =========================================================================
+    match /donationRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource.data.ngoId == request.auth.uid || resource.data.donorId == request.auth.uid))
+      );
+
+      allow list: if isAdmin() ||
+        (isSignedIn() && (resource.data.ngoId == request.auth.uid || resource.data.donorId == request.auth.uid));
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(requestId) &&
+        isValidDonationRequest(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/donations/$(incoming().donationId)) &&
+        (
+          (
+            isVerifiedNgo() &&
+            incoming().ngoId == request.auth.uid &&
+            incoming().status == 'Pending' &&
+            incoming().decisionNote == ''
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isVerifiedAuth() &&
+        isValidId(requestId) &&
+        isValidDonationRequest(incoming()) &&
+        incoming().donationId == existing().donationId &&
+        incoming().donorId == existing().donorId &&
+        incoming().ngoId == existing().ngoId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (!(existing().status in ['Rejected', 'Cancelled', 'Completed']) || isAdmin()) &&
+        (
+          isAdmin() ||
+          // Donor Approve / Reject Pending Request
+          (
+            existing().donorId == request.auth.uid &&
+            existing().status == 'Pending' &&
+            incoming().status in ['Approved', 'Rejected'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decisionNote', 'updatedAt'])
+          ) ||
+          // NGO Cancel Pending Request
+          (
+            existing().ngoId == request.auth.uid &&
+            existing().status == 'Pending' &&
+            incoming().status == 'Cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'decisionNote', 'updatedAt'])
+          ) ||
+          // NGO Mark Completed on Receipt Confirmation
+          (
+            existing().ngoId == request.auth.uid &&
+            existing().status == 'Approved' &&
+            incoming().status == 'Completed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // =========================================================================
+    // 6. /volunteerAssignments/{assignmentId} — Pickup & Delivery Tasks
+    // =========================================================================
+    match /volunteerAssignments/{assignmentId} {
+      allow get: if isValidId(assignmentId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          resource.data.volunteerId == request.auth.uid ||
+          resource.data.donorId == request.auth.uid ||
+          resource.data.ngoId == request.auth.uid
+        ))
+      );
+
+      allow list: if isAdmin() ||
+        (isSignedIn() && (
+          resource.data.volunteerId == request.auth.uid ||
+          resource.data.donorId == request.auth.uid ||
+          resource.data.ngoId == request.auth.uid
+        ));
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(assignmentId) &&
+        isValidVolunteerAssignment(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/donations/$(incoming().donationId)) &&
+        (
+          (
+            incoming().status == 'Assigned' &&
+            (
+              (hasRole('volunteer') && incoming().volunteerId == request.auth.uid) ||
+              incoming().donorId == request.auth.uid ||
+              incoming().ngoId == request.auth.uid
+            )
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isVerifiedAuth() &&
+        isValidId(assignmentId) &&
+        isValidVolunteerAssignment(incoming()) &&
+        incoming().donationId == existing().donationId &&
+        incoming().requestId == existing().requestId &&
+        incoming().donorId == existing().donorId &&
+        incoming().ngoId == existing().ngoId &&
+        incoming().volunteerId == existing().volunteerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (!(existing().status in ['Delivered', 'Cancelled']) || isAdmin()) &&
+        (
+          isAdmin() ||
+          // Volunteer Mark Picked Up
+          (
+            existing().volunteerId == request.auth.uid &&
+            existing().status == 'Assigned' &&
+            incoming().status == 'Picked Up' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          ) ||
+          // Volunteer Mark Delivered
+          (
+            existing().volunteerId == request.auth.uid &&
+            existing().status == 'Picked Up' &&
+            incoming().status == 'Delivered' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(assignmentId);
+    }
+
+    // =========================================================================
+    // 7. /ngoVerifications/{ngoId} — Private NGO Verification Dossiers
+    // =========================================================================
+    match /ngoVerifications/{ngoId} {
+      allow get: if isValidId(ngoId) && (isOwner(ngoId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ngoId == request.auth.uid);
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(ngoId) &&
+        isValidNGOVerification(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(ngoId) &&
+            hasRole('ngo') &&
+            incoming().ngoId == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().reviewedBy == null &&
+            incoming().reviewNote == ''
+          ) ||
+          (isAdmin() && incoming().ngoId == ngoId)
+        );
+
+      allow update: if isVerifiedAuth() &&
+        isValidId(ngoId) &&
+        isValidNGOVerification(incoming()) &&
+        incoming().ngoId == existing().ngoId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Admin Approve or Reject
+          (
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewNote', 'reviewedBy', 'history', 'updatedAt'])
+          ) ||
+          // NGO Resubmit after Rejection
+          (
+            isOwner(ngoId) &&
+            existing().status == 'rejected' &&
+            incoming().status == 'pending' &&
+            incoming().reviewedBy == null &&
+            incoming().reviewNote == '' &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'organizationName', 'registrationNumber', 'address', 'city',
+              'contactPerson', 'documentName', 'documentType', 'documentSizeBytes',
+              'documentRefUrl', 'status', 'reviewNote', 'reviewedBy', 'history', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(ngoId);
+    }
+
+    // =========================================================================
+    // 8. /notifications/{notificationId} — Persistent In-App Notifications
+    // =========================================================================
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.recipientId == request.auth.uid)
+      );
+
+      allow list: if isAdmin() ||
+        (isSignedIn() && resource.data.recipientId == request.auth.uid);
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().senderId == request.auth.uid &&
+        incoming().isRead == false &&
+        incoming().createdAt == request.time;
+
+      allow update: if isVerifiedAuth() &&
+        isValidId(notificationId) &&
+        isValidNotification(incoming()) &&
+        incoming().recipientId == existing().recipientId &&
+        incoming().senderId == existing().senderId &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (
+            existing().recipientId == request.auth.uid &&
+            incoming().isRead == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+          )
+        );
+
+      allow delete: if isVerifiedAuth() &&
+        isValidId(notificationId) &&
+        (isAdmin() || resource.data.recipientId == request.auth.uid);
+    }
+
+    // =========================================================================
+    // 9. /feedback/{feedbackId} — Post-Completion Ratings & Moderation
+    // =========================================================================
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          resource.data.reviewerId == request.auth.uid ||
+          resource.data.targetUserId == request.auth.uid ||
+          resource.data.isFlagged == false
+        ))
+      );
+
+      allow list: if isAdmin() ||
+        (isSignedIn() && (
+          resource.data.reviewerId == request.auth.uid ||
+          resource.data.targetUserId == request.auth.uid ||
+          resource.data.isFlagged == false
+        ));
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(feedbackId) &&
+        isValidFeedback(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/donations/$(incoming().donationId)) &&
+        (
+          (
+            feedbackId == incoming().donationId + '_' + request.auth.uid &&
+            incoming().reviewerId == request.auth.uid &&
+            incoming().isFlagged == false &&
+            incoming().moderationNote == '' &&
+            get(/databases/$(database)/documents/donations/$(incoming().donationId)).data.status == 'Completed'
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isAdmin() &&
+        isValidId(feedbackId) &&
+        isValidFeedback(incoming()) &&
+        incoming().donationId == existing().donationId &&
+        incoming().reviewerId == existing().reviewerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['isFlagged', 'moderationNote', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(feedbackId);
+    }
+
+    // =========================================================================
+    // 10. /reports/{reportId} — Food Safety & Abuse Reports
+    // =========================================================================
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.reporterId == request.auth.uid)
+      );
+
+      allow list: if isAdmin() ||
+        (isSignedIn() && resource.data.reporterId == request.auth.uid);
+
+      allow create: if isVerifiedAuth() &&
+        isValidId(reportId) &&
+        isValidReport(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().reporterId == request.auth.uid &&
+            incoming().status == 'open' &&
+            incoming().adminNote == ''
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isAdmin() &&
+        isValidId(reportId) &&
+        isValidReport(incoming()) &&
+        incoming().reporterId == existing().reporterId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+
+      allow delete: if isAdmin() && isValidId(reportId);
+    }
+  }
+}
